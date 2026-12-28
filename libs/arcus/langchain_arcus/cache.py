@@ -1,12 +1,14 @@
 """LLM response cache backed by Arcus."""
 
 import hashlib
+import json
 from typing import Any, Final
 
 from arcus import Arcus, ArcusError, Metric, VectorOptions
 from langchain_core.caches import RETURN_VAL_TYPE, BaseCache
 from langchain_core.embeddings import Embeddings
 from langchain_core.load import dumpd, load
+from langchain_core.messages import BaseMessage, get_buffer_string
 
 DEFAULT_CACHE_NAME: Final = "arcus-cache"
 DEFAULT_SEMANTIC_CACHE_NAME: Final = "arcus-semantic"
@@ -23,6 +25,20 @@ def _dump(return_val: RETURN_VAL_TYPE) -> list[dict[str, Any]]:
 
 def _load(value: list[dict[str, Any]]) -> RETURN_VAL_TYPE:
     return [load(generation, allowed_objects="core") for generation in value]
+
+
+def _prompt_text(prompt: str) -> str:
+    try:
+        messages = load(json.loads(prompt), allowed_objects="messages")
+    except ValueError:
+        return prompt
+    if (
+        isinstance(messages, list)
+        and messages
+        and all(isinstance(message, BaseMessage) for message in messages)
+    ):
+        return get_buffer_string(messages)
+    return prompt
 
 
 def _validate_name(name: str) -> None:
@@ -85,7 +101,7 @@ class ArcusSemanticCache(BaseCache):
         return f"{self._name}:{_hash(llm_string)}-{vkey}"
 
     def lookup(self, prompt: str, llm_string: str) -> RETURN_VAL_TYPE | None:
-        embedding = self._embeddings.embed_query(prompt)
+        embedding = self._embeddings.embed_query(_prompt_text(prompt))
         index = self._index_key(llm_string, len(embedding))
         results = self._client.vop_search(index, embedding, 1)
         if not results:
@@ -101,7 +117,7 @@ class ArcusSemanticCache(BaseCache):
         return _load(value)
 
     def update(self, prompt: str, llm_string: str, return_val: RETURN_VAL_TYPE) -> None:
-        embedding = self._embeddings.embed_query(prompt)
+        embedding = self._embeddings.embed_query(_prompt_text(prompt))
         index = self._index_key(llm_string, len(embedding))
         vkey = _hash(prompt)
 
